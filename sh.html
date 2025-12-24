@@ -1,0 +1,220 @@
+<!doctype html>
+<html lang="he" dir="rtl">
+<head>
+  <meta charset="utf-8" />
+  <meta name="viewport" content="width=device-width,initial-scale=1" />
+  <title>סדר שבתות לפי פרשת השבוע (ישראל)</title>
+  <style>
+    body { font-family: system-ui, Arial; margin: 16px; line-height: 1.35; }
+    .card { border: 1px solid #ddd; border-radius: 12px; padding: 12px; margin-bottom: 12px; }
+    .row { display: flex; gap: 12px; flex-wrap: wrap; align-items: center; }
+    label { display: inline-flex; gap: 8px; align-items: center; }
+    input[type="text"], input[type="date"] { padding: 8px 10px; border: 1px solid #ccc; border-radius: 10px; }
+    button { padding: 9px 12px; border: 1px solid #ccc; border-radius: 10px; cursor: pointer; background: #f7f7f7; }
+    button:hover { background: #f0f0f0; }
+    table { width: 100%; border-collapse: collapse; }
+    th, td { border-bottom: 1px solid #eee; padding: 10px 8px; text-align: right; vertical-align: top; }
+    th { background: #fafafa; position: sticky; top: 0; z-index: 1; }
+    .muted { color: #666; font-size: 0.95em; }
+    .pill { display: inline-block; padding: 2px 10px; border: 1px solid #ddd; border-radius: 999px; font-size: 0.9em; background: #fff; }
+    .right { margin-inline-start: auto; }
+    .error { color: #b00020; }
+  </style>
+</head>
+<body>
+  <h2 style="margin: 0 0 8px;">סדר שבתות לפי פרשות השבוע (ישראל)</h2>
+  <div class="muted" style="margin-bottom: 12px;">
+    החל משבת <span class="pill">פרשת ויחי</span> ועד שנתיים קדימה · כולל חיפוש · הורה לסירוגין
+  </div>
+
+  <div class="card">
+    <div class="row">
+      <label>הורה 1 (ויחי):
+        <input id="parentA" type="text" value="נעם" />
+      </label>
+      <label>הורה 2 (שמות):
+        <input id="parentB" type="text" value="תמר" />
+      </label>
+
+      <span class="right"></span>
+
+      <label>תאריך התחלה (לועזי):
+        <input id="startDate" type="date" />
+      </label>
+      <label>שנתיים עד:
+        <input id="endDate" type="date" />
+      </label>
+      <button id="reloadBtn">טען נתונים</button>
+    </div>
+
+    <div class="row" style="margin-top: 10px;">
+      <label>חיפוש:
+        <input id="q" type="text" placeholder="חפש לפי פרשה / תאריך / הורה..." style="min-width: 280px;" />
+      </label>
+      <label class="muted">
+        <input id="onlyUpcoming" type="checkbox" checked />
+        להציג רק שבתות מהיום והלאה
+      </label>
+      <span class="right muted" id="status"></span>
+    </div>
+
+    <div id="err" class="error" style="margin-top: 10px;"></div>
+  </div>
+
+  <div class="card" style="padding: 0; overflow: auto; max-height: 70vh;">
+    <table>
+      <thead>
+        <tr>
+          <th style="min-width: 170px;">פרשה</th>
+          <th style="min-width: 150px;">תאריך עברי</th>
+          <th style="min-width: 140px;">תאריך לועזי</th>
+          <th style="min-width: 120px;">אצל מי</th>
+        </tr>
+      </thead>
+      <tbody id="tbody">
+        <tr><td colspan="4" class="muted" style="padding: 14px;">טוען…</td></tr>
+      </tbody>
+    </table>
+  </div>
+
+<script>
+  const $ = (id) => document.getElementById(id);
+
+  // פרשת ויחי הקרובה (לפי Hebcal: 3 Jan 2026)
+  // אפשר לשנות ידנית דרך שדה "תאריך התחלה".
+  const DEFAULT_START = "2026-01-03";
+
+  function toISODate(d) {
+    const z = (n) => String(n).padStart(2, "0");
+    return `${d.getFullYear()}-${z(d.getMonth()+1)}-${z(d.getDate())}`;
+  }
+
+  function formatIL(dIso) {
+    // YYYY-MM-DD -> DD/MM/YYYY
+    const [y,m,d] = dIso.split("-");
+    return `${d}/${m}/${y}`;
+  }
+
+  function addYearsISO(startIso, years) {
+    const d = new Date(startIso + "T00:00:00");
+    d.setFullYear(d.getFullYear() + years);
+    return toISODate(d);
+  }
+
+  function normalize(s) {
+    return (s ?? "").toString().trim().toLowerCase();
+  }
+
+  function escapeHtml(s) {
+    return (s ?? "").toString()
+      .replaceAll("&","&amp;")
+      .replaceAll("<","&lt;")
+      .replaceAll(">","&gt;")
+      .replaceAll('"',"&quot;")
+      .replaceAll("'","&#039;");
+  }
+
+  let rows = []; // [{parashaHe, hdate, gdate, parent}]
+
+  async function loadData() {
+    $("err").textContent = "";
+    $("status").textContent = "טוען נתונים…";
+    $("tbody").innerHTML = `<tr><td colspan="4" class="muted" style="padding: 14px;">טוען…</td></tr>`;
+
+    const parentA = $("parentA").value.trim() || "נעם";
+    const parentB = $("parentB").value.trim() || "תמר";
+    const start = $("startDate").value || DEFAULT_START;
+    const end = $("endDate").value || addYearsISO(start, 2);
+
+    // Hebcal Jewish calendar REST API: start/end + s=on (Parashat ha-Shavuah) + i=on (Israel)
+    // docs: https://www.hebcal.com/home/195/jewish-calendar-rest-api
+    const url = new URL("https://www.hebcal.com/hebcal");
+    url.searchParams.set("v", "1");
+    url.searchParams.set("cfg", "json");
+    url.searchParams.set("start", start);
+    url.searchParams.set("end", end);
+    url.searchParams.set("s", "on");   // parasha on Saturday
+    url.searchParams.set("i", "on");   // Israel reading schedule
+    url.searchParams.set("leyning", "off"); // lighter payload
+
+    try {
+      const res = await fetch(url.toString(), { cache: "no-store" });
+      if (!res.ok) throw new Error(`HTTP ${res.status}`);
+      const data = await res.json();
+
+      const items = Array.isArray(data.items) ? data.items : [];
+      const parashaItems = items.filter(x => x && x.category === "parashat");
+
+      // בונים שורות, ומיישמים "לסירוגין" לפי הסדר הכרונולוגי
+      const sorted = parashaItems
+        .map(x => ({
+          parashaHe: (x.hebrew || x.title || "").replace(/^פרשת\s*/,"פרשת "),
+          hdate: x.hdate || "",
+          gdate: (x.date || "").slice(0,10)
+        }))
+        .filter(x => x.parashaHe && x.gdate)
+        .sort((a,b) => a.gdate.localeCompare(b.gdate));
+
+      rows = sorted.map((x, idx) => ({
+        ...x,
+        parent: (idx % 2 === 0) ? parentA : parentB
+      }));
+
+      $("status").textContent = `נטענו ${rows.length} שבתות`;
+      render();
+    } catch (e) {
+      $("status").textContent = "";
+      $("err").textContent = `שגיאה בטעינת נתונים. בדקי חיבור אינטרנט. (${e.message})`;
+      $("tbody").innerHTML = `<tr><td colspan="4" class="muted" style="padding: 14px;">לא נטען.</td></tr>`;
+    }
+  }
+
+  function render() {
+    const q = normalize($("q").value);
+    const onlyUpcoming = $("onlyUpcoming").checked;
+    const todayIso = toISODate(new Date());
+
+    const filtered = rows.filter(r => {
+      if (onlyUpcoming && r.gdate < todayIso) return false;
+      if (!q) return true;
+
+      const blob = normalize(`${r.parashaHe} ${r.hdate} ${r.gdate} ${formatIL(r.gdate)} ${r.parent}`);
+      return blob.includes(q);
+    });
+
+    if (!filtered.length) {
+      $("tbody").innerHTML = `<tr><td colspan="4" class="muted" style="padding: 14px;">אין תוצאות.</td></tr>`;
+      return;
+    }
+
+    $("tbody").innerHTML = filtered.map(r => `
+      <tr>
+        <td>${escapeHtml(r.parashaHe)}</td>
+        <td>${escapeHtml(r.hdate)}</td>
+        <td>${escapeHtml(formatIL(r.gdate))}</td>
+        <td><span class="pill">${escapeHtml(r.parent)}</span></td>
+      </tr>
+    `).join("");
+  }
+
+  function initDates() {
+    $("startDate").value = DEFAULT_START;
+    $("endDate").value = addYearsISO(DEFAULT_START, 2);
+  }
+
+  $("reloadBtn").addEventListener("click", loadData);
+  $("q").addEventListener("input", render);
+  $("onlyUpcoming").addEventListener("change", render);
+  $("parentA").addEventListener("input", () => loadData());
+  $("parentB").addEventListener("input", () => loadData());
+  $("startDate").addEventListener("change", () => {
+    const s = $("startDate").value || DEFAULT_START;
+    $("endDate").value = addYearsISO(s, 2);
+    loadData();
+  });
+
+  initDates();
+  loadData();
+</script>
+</body>
+</html>
